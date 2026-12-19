@@ -1,0 +1,23 @@
+services:
+  clickhouse:
+    image: clickhouse/clickhouse-server:25.12
+    environment:
+      CLICKHOUSE_USER: "CLICKHOUSE_USER"
+      CLICKHOUSE_PASSWORD: "CLICKHOUSE_PASSWORD"
+    deploy:
+      resources:
+        reservations:
+          cpus: "0.5"
+          memory: "1G"
+        limits:
+          cpus: "1"
+          memory: "3G"
+    ports:
+      - "8123:8123"
+      - "9000:9000"
+    volumes:
+      - ch_data:/var/lib/clickhouse
+      - ch_logs:/var/log/clickhouse-server
+volumes:
+  ch_data:
+  ch_logs:

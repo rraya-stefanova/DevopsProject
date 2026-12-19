@@ -1,4 +1,4 @@
-import clickhouse_connect
+from clickhouse_driver import Client
 import dotenv
 import os
 
@@ -8,17 +8,20 @@ dotenv.load_dotenv()
 
 class ClickhouseClient:
     def __init__(self, client = None, queries = None):
-        self.client = client or clickhouse_connect.get_client(
+        self.client = client or Client(
             host=os.getenv('CLICKHOUSE_HOST'),
-            port=os.getenv('CLICKHOUSE_PORT'),
-            username=os.getenv('CLICKHOUSE_USER'),
+            port=9000,
+            user=os.getenv('CLICKHOUSE_USER'),
             password=os.getenv('CLICKHOUSE_PASSWORD'),
         )
-        self.queries = queries or ClickhouseQueries()
+        self.queries = queries or ClickhouseQueries('tournament')
 
     def create_db(self):
         query = self.queries.create_db()
-        self.client.execute(query)
+        try:
+            self.client.execute(query)
+        except Exception as e:
+            print(e)
 
     def create_table_users(self):
         query = self.queries.create_table_users()
@@ -38,3 +41,7 @@ class ClickhouseClient:
 
     def get_users(self):
         self.get_users()
+
+if __name__ == "__main__":
+    client = ClickhouseClient()
+    client.create_db()
