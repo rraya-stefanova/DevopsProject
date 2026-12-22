@@ -14,6 +14,7 @@ class ClickhouseClient:
             user=os.getenv('CLICKHOUSE_USER'),
             password=os.getenv('CLICKHOUSE_PASSWORD'),
         )
+        print("Client created", self.client)
         self.queries = queries or ClickhouseQueries('tournament')
 
     def create_db(self):
@@ -33,15 +34,23 @@ class ClickhouseClient:
 
     def setup(self):
         self.create_db()
+        print("Database created")
         self.create_table_users()
+        print("Table users created")
         self.create_table_events()
+        print("Table events created")
+
+    def test_ready(self):
+        self.client.execute("SELECT user_id FROM tournament.users LIMIT 1")
+        self.client.execute("SELECT user_id FROM tournament.events LIMIT 1")
 
     def describe_table(self, table_name):
-        self.describe_table(table_name)
+        self.client.execute(self.queries.describe_table(table_name))
 
     def get_users(self):
-        self.get_users()
+        rows = self.client.execute(self.queries.get_users())
+        return [{"user_id": row[0],"username": row[1],"timestamp": row[2]} for row in rows]
 
 if __name__ == "__main__":
     client = ClickhouseClient()
-    client.create_db()
+    client.setup()

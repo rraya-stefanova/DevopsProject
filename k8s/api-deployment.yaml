@@ -1,0 +1,238 @@
+apiVersion: v1
+kind: ConfigMap
+
+metadata:
+  name: api-config
+  namespace: tournament-api-v1
+
+data:
+  api.xml: |
+    <clickhouse>
+      <users>
+        <tournament_api>
+
+          <password from_env="API_DB_PASSWORD"/> 
+
+          <networks>
+            <ip>::/0</ip>
+          </networks>
+
+          <profile>default</profile>
+          <quota>default</quota>
+
+          <grants>
+            <query>GRANT SELECT ON tournament.*</query>
+            <query>GRANT INSERT ON tournament.events</query>
+          </grants>
+
+        </tournament_api>
+      </users>
+    </clickhouse>
+
+---
+apiVersion: v1
+kind: Service
+
+metadata:
+  name: tournament-api
+  namespace: tournament-api-v1
+spec:
+  type: ClusterIP
+  selector:
+    app: tournament-api
+  ports:
+    - name: http
+      port: 80
+      targetPort: 5000
+---
+
+apiVersion: apps/v1
+kind: Deployment
+
+metadata:
+  name: tournament-api
+  namespace: tournament-api-v1
+
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: tournament-api
+  template:
+    metadata:
+      labels:
+        app: tournament-api
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: api
+
+          image: tournament-api:v1.0.0
+          imagePullPolicy: IfNotPresent
+
+          ports:
+            - containerPort: 5000
+          envFrom:
+            - configMapRef:
+                name: tournament-config
+            - secretRef:
+                name: db-api
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          livenessProbe:
+            httpGet:
+              path: /api/health
+              port: 5000
+
+            initialDelaySeconds: 10
+            periodSeconds: 10
+
+          readinessProbe:
+            httpGet:
+              path: /api/ready
+              port: 5000
+
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 6
+
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            allowPrivilegeEscalation: false
+
+            capabilities:
+              drop:
+                - ALL
+
+            seccompProfile:
+              type: RuntimeDefault
+---
+apiVersion: apps/v1
+kind: StatefulSet
+
+metadata:
+  name: clickhouse
+  namespace: tournament-api-v1
+
+spec:
+  serviceName: clickhouse
+
+  replicas: 1
+
+  selector:
+    matchLabels:
+      app: clickhouse
+
+  template:
+    metadata:
+      labels:
+        app: clickhouse
+
+    spec:
+      automountServiceAccountToken: false
+
+      containers:
+        - name: clickhouse
+          image: clickhouse/clickhouse-server:25.12
+
+          ports:
+            - containerPort: 9000
+            - containerPort: 8123
+
+          envFrom:
+            - secretRef:
+                name: db-admin
+
+          env:
+            - name: API_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: db-api
+                  key: CLICKHOUSE_PASSWORD
+
+          readinessProbe:
+            httpGet:
+              path: /ping
+              port: 8123
+            periodSeconds: 5
+            timeoutSeconds: 3
+
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/clickhouse
+
+            - name: config
+              mountPath: /etc/clickhouse-server/users.d/api.xml
+              subPath: api.xml
+              readOnly: true
+
+      volumes:
+        - name: config
+          configMap:
+            name: api-config
+
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+
+      spec:
+        accessModes:
+          - ReadWriteOnce
+        resources:
+          requests:
+            storage: 1Gi
+---
+apiVersion: batch/v1
+kind: Job
+
+metadata:
+  name: tournament-setup
+  namespace: tournament-api-v1
+
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: 180
+
+  template:
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      containers:
+        - name: setup
+
+          image: tournament-api:v1.0.0
+          imagePullPolicy: IfNotPresent
+
+          command:
+            - python
+            - manage_setup.py
+          envFrom:
+            - configMapRef:
+                name: tournament-config
+            - secretRef:
+                name: db-admin
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+
+            limits:
+              cpu: 500m
+              memory: 256Mi
+
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            allowPrivilegeEscalation: false
+
+            capabilities:
+              drop:
+                - ALL
+            seccompProfile:
+              type: RuntimeDefault
