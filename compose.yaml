@@ -2,8 +2,8 @@ services:
   clickhouse:
     image: clickhouse/clickhouse-server:25.12
     environment:
-      CLICKHOUSE_USER: "CLICKHOUSE_USER"
-      CLICKHOUSE_PASSWORD: "CLICKHOUSE_PASSWORD"
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER}
+      CLICKHOUSE_PASSWORD:  ${CLICKHOUSE_PASSWORD}
     deploy:
       resources:
         reservations:

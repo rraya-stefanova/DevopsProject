@@ -1,15 +1,15 @@
 from fastapi import FastAPI
 
-from database.clickhouse_connection import ClickhouseClient
+from src.database.clickhouse_connection import ClickhouseClient
 from fastapi.responses import JSONResponse
 
 def create_app():
-    app = FastAPI()
+    app = FastAPI(title='Tournament API')
     client = ClickhouseClient()
 
     @app.get('/api/health')
     def health():
-        return JSONResponse({'status': 'healthy'}, status_code=200)
+        return {'status': 'healthy'}
 
     @app.get('/api/ready')
     def ready():
@@ -21,7 +21,10 @@ def create_app():
 
     @app.get('/api/get_users')
     def get_users():
-        users = client.get_users()
-        return users
+        return client.get_users()
+
+    @app.get('/api/daily_activity')
+    def daily_activity(days: int):
+        return client.daily(days)
 
     return app
