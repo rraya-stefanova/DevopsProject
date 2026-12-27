@@ -1,20 +1,20 @@
 from src.database.clickhouse_connection import ClickhouseClient
-from logging import getLogger
+from src.misc.misc import get_logger
 
-logger = getLogger(__name__)
+logger = get_logger()
 
 def main():
-    db = ClickhouseClient()
+    db = None
     try:
         logger.info("Starting database setup")
+        db = ClickhouseClient()
         db.setup()
         logger.info("Database setup completed")
-    except Exception as err:
-        logger.error("Unsuccessful setup", err)
+    except Exception:
+        logger.exception("Database setup failed")
         raise
     finally:
-        db.close()
-
-
+        if db is not None:
+            db.close()
 if __name__ == "__main__":
     main()

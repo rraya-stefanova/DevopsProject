@@ -1,3 +1,85 @@
+apiVersion: batch/v1
+kind: CronJob
+
+metadata:
+  name: tournament-aggregate
+  namespace: tournament-api-v1
+
+spec:
+  schedule: "0 12 * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 1
+
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 180
+      template:
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          containers:
+            - name: aggregate
+              image: tournament-api:v1.2.3
+              imagePullPolicy: IfNotPresent
+              command:
+                - python
+                - -m
+                - src.data_aggregation.aggregations
+              envFrom:
+                - configMapRef:
+                    name: db-config
+                - secretRef:
+                    name: db-aggregator
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 64Mi
+                limits:
+                  cpu: 500m
+                  memory: 256Mi
+              securityContext:
+                runAsNonRoot: true
+                runAsUser: 10001
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop:
+                    - ALL
+                seccompProfile:
+                  type: RuntimeDefault
+---
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: db-config
+  namespace: tournament-api-v1
+data:
+  CLICKHOUSE_HOST: "clickhouse"
+  CLICKHOUSE_PORT: "8123"
+  CLICKHOUSE_DATABASE: "tournament"
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: clickhouse
+  namespace: tournament-api-v1
+spec:
+  clusterIP: None
+  selector:
+    app: clickhouse
+  ports:
+    - name: native
+      port: 9000
+      targetPort: 9000
+    - name: http
+      port: 8123
+      targetPort: 8123
+---
+
 apiVersion: v1
 kind: ConfigMap
 
@@ -10,9 +92,7 @@ data:
     <clickhouse>
       <users>
         <tournament_api>
-
           <password from_env="API_DB_PASSWORD"/> 
-
           <networks>
             <ip>::/0</ip>
           </networks>
@@ -23,13 +103,24 @@ data:
           <grants>
             <query>GRANT SELECT ON tournament.*</query>
             <query>GRANT INSERT ON tournament.events</query>
+            <query>GRANT INSERT ON tournament.users</query>
           </grants>
 
         </tournament_api>
+        <tournament_aggregator>
+          <password from_env="AGGREGATOR_DB_PASSWORD"/>
+          <networks><ip>::/0</ip></networks>
+          <profile>default</profile>
+          <quota>default</quota>
+          <grants>
+            <query>GRANT SELECT ON tournament.events</query>
+            <query>GRANT INSERT ON tournament.daily_statistics</query>
+          </grants>
+        </tournament_aggregator>
       </users>
     </clickhouse>
-
 ---
+
 apiVersion: v1
 kind: Service
 
@@ -67,14 +158,14 @@ spec:
       containers:
         - name: api
 
-          image: tournament-api:v1.0.0
+          image: tournament-api:v1.2.3
           imagePullPolicy: IfNotPresent
 
           ports:
             - containerPort: 5000
           envFrom:
             - configMapRef:
-                name: tournament-config
+                name: db-config
             - secretRef:
                 name: db-api
           resources:
@@ -140,6 +231,13 @@ spec:
       containers:
         - name: clickhouse
           image: clickhouse/clickhouse-server:25.12
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "1"
+              memory: 2Gi
 
           ports:
             - containerPort: 9000
@@ -150,6 +248,11 @@ spec:
                 name: db-admin
 
           env:
+            - name: AGGREGATOR_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: db-aggregator
+                  key: CLICKHOUSE_PASSWORD
             - name: API_DB_PASSWORD
               valueFrom:
                 secretKeyRef:
@@ -192,7 +295,7 @@ apiVersion: batch/v1
 kind: Job
 
 metadata:
-  name: tournament-setup
+  name: tournament-setup-v123
   namespace: tournament-api-v1
 
 spec:
@@ -205,8 +308,7 @@ spec:
       automountServiceAccountToken: false
       containers:
         - name: setup
-
-          image: tournament-api:v1.0.0
+          image: tournament-api:v1.2.3
           imagePullPolicy: IfNotPresent
 
           command:
@@ -214,7 +316,7 @@ spec:
             - manage_setup.py
           envFrom:
             - configMapRef:
-                name: tournament-config
+                name: db-config
             - secretRef:
                 name: db-admin
           resources:

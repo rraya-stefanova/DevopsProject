@@ -1,70 +1,202 @@
-from clickhouse_driver import Client
-import dotenv
 import os
+
+from datetime import datetime, timezone
+from uuid import uuid4
+
+import clickhouse_connect
+import dotenv
 
 from src.database.queries import ClickhouseQueries
 
 dotenv.load_dotenv()
 
+
 class ClickhouseClient:
-    def __init__(self, client = None, queries = None):
-        self.client = client or Client(
+
+    def __init__(self, client=None, queries=None):
+
+        self.client = client or clickhouse_connect.get_client(
             host=os.getenv("CLICKHOUSE_HOST"),
-            port=int(os.getenv("CLICKHOUSE_PORT", "9000")),
-            user=os.getenv("CLICKHOUSE_USER"),
+            port=int(os.getenv("CLICKHOUSE_PORT", "8123")),
+            username=os.getenv("CLICKHOUSE_USER"),
             password=os.getenv("CLICKHOUSE_PASSWORD"),
+            autogenerate_session_id=False,
             connect_timeout=3,
             send_receive_timeout=5
         )
-        self.queries = queries or ClickhouseQueries(os.getenv("CLICKHOUSE_DATABASE", "tournament"))
+
+        self.db_name = os.getenv(
+            "CLICKHOUSE_DATABASE",
+            "tournament"
+        )
+
+        self.queries = queries or ClickhouseQueries(self.db_name)
 
     def create_db(self):
         query = self.queries.create_db()
-        self.client.execute(query)
+        self.client.command(query)
 
     def create_table_users(self):
         query = self.queries.create_table_users()
-        self.client.execute(query)
+        self.client.command(query)
 
     def create_table_events(self):
         query = self.queries.create_table_events()
-        self.client.execute(query)
+        self.client.command(query)
+
+    def create_table_statistics(self):
+        query = self.queries.create_statistics()
+        self.client.command(query)
 
     def setup(self):
         self.create_db()
         self.create_table_users()
         self.create_table_events()
+        self.create_table_statistics()
 
     def test_ready(self):
-        self.client.execute("SELECT user_id FROM tournament.users LIMIT 1")
-        self.client.execute("SELECT user_id FROM tournament.events LIMIT 1")
+        self.client.query(self.queries.check_users())
+        self.client.query(self.queries.check_events())
+        self.client.query(self.queries.check_statistics())
 
     def describe_table(self, table_name):
-        self.client.execute(self.queries.describe_table(table_name))
+        query = self.queries.describe_table(table_name)
+        result = self.client.query(query)
+
+        return result.result_rows
+
+    def user_exists(self, user_id):
+        query = self.queries.user_exists()
+
+        result = self.client.query(
+            query,
+            parameters={"user_id": user_id}
+        )
+
+        return bool(result.result_rows)
 
     def get_users(self):
-        rows = self.client.execute(self.queries.get_users())
-        return [{"user_id": row[0],"username": row[1],"timestamp": row[2]} for row in rows]
+        query = self.queries.get_users()
+        result = self.client.query(query)
+
+        return [dict(user_id=u,username=n,credit=c,last_activity=t) for u, n, c, t in result.result_rows]
+
+    def insert_user(self, username, credit):
+        user_id = str(uuid4())
+        now = datetime.now(timezone.utc).replace(microsecond=0)
+
+        query = self.queries.insert_user()
+
+        self.client.insert(table=query["table"],
+                           data=[[user_id, username, credit, now]],
+                           column_names=query["column_names"],
+                           column_type_names=query["column_type_names"])
+
+        return dict(user_id=user_id,username=username,credit=credit,last_activity=now)
+
+    def get_events(self, limit, winner_id=None, event_type=None):
+
+        params = {"winner": winner_id or "",
+                  "event_type": event_type or "",
+                  "limit": limit
+                  }
+
+        query = self.queries.get_events()
+        result = self.client.query(query, parameters=params)
+
+        return [dict(event_id=e,timestamp=t,winner_id=w,type=k) for e, t, w, k in result.result_rows]
+
+    def insert_events(self, events):
+        if not events:
+            return [], []
+        ids = {winner for winner, event_type in events}
+
+        result = self.client.query(self.queries.existing_users(), parameters={"ids": tuple(sorted(ids))})
+
+        existing = {row[0] for row in result.result_rows}
+
+        missing = sorted(ids - existing)
+
+        if missing:
+            return [], missing
+
+        now = datetime.now(timezone.utc).replace(microsecond=0)
+
+        rows = [(str(uuid4()), now, winner, kind) for winner, kind in events]
+
+        query = self.queries.insert_event()
+        self.client.insert(table=query["table"],
+                           data=rows,
+                           column_names=query["column_names"],
+                           column_type_names=query["column_type_names"])
+
+        return [dict(event_id=e, timestamp=t, winner_id=w, type=k) for e, t, w, k in rows], []
+
+    def stats(self):
+        query = self.queries.stats()
+        result = self.client.query(query)
+
+        users, events, winners, types = result.result_rows[0]
+
+        return dict(total_users=users, total_events=events, unique_winners=winners, event_types=types)
 
     def daily(self, days):
-        rows = self.client.execute(self.queries.get_daily(days))
-        return [dict(day=d, events=n, active_users=a) for d, n, a in rows]
+        query = self.queries.get_daily()
+
+        result = self.client.query(query, parameters={"days": days})
+
+        return [dict(day=d,events=n,unique_winners=w) for d, n, w in result.result_rows]
 
     def leaderboard(self, limit):
-        rows = self.client.execute("""
-            SELECT u.user_id, u.username, ifNull(e.total, 0) AS event_count
-            FROM (SELECT user_id, argMax(username, timestamp) AS username
-                  FROM tournament.users GROUP BY user_id) AS u
-            LEFT JOIN (SELECT user_id, count() AS total
-                       FROM tournament.events GROUP BY user_id) AS e
-            ON u.user_id = e.user_id
-            ORDER BY event_count DESC, u.user_id ASC LIMIT %(count)s
-        """, {"count": limit})
-        return [dict(user_id=u, username=name, event_count=n) for u, name, n in rows]
+        query = self.queries.get_lead()
+
+        result = self.client.query(
+            query,
+            parameters={"count": limit}
+        )
+
+        return [
+            dict(
+                user_id=u,
+                username=name,
+                wins=n
+            )
+            for u, name, n in result.result_rows
+        ]
+
+    def aggregate(self):
+        query = self.queries.aggregate()
+        self.client.command(query)
+
+    def statistics(self, days):
+        query = self.queries.statistics()
+
+        result = self.client.query(
+            query,
+            parameters={"days": days}
+        )
+
+        return [
+            dict(
+                day=d,
+                events=n,
+                unique_winners=w
+            )
+            for d, n, w in result.result_rows
+        ]
+
+    def drop_table(self, table_name):
+        query = self.queries.drop_table(table_name)
+        return self.client.command(query)
 
     def close(self):
-        self.client.disconnect()
+        self.client.close()
+
 
 if __name__ == "__main__":
     client = ClickhouseClient()
-    client.setup()
+
+    try:
+        client.setup()
+    finally:
+        client.close()

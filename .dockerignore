@@ -1,3 +1,14 @@
-venv
 .env
 k8s/secrets.yaml
+.git
+.github
+.env.*
+venv/
+.venv/
+**/__pycache__/
+**/*.pyc
+.pytest_cache/
+.coverage
+htmlcov/
+tests/
+secrets.yaml

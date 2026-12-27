@@ -1,6 +1,6 @@
 fastapi>=0.115,<1
 pydantic>=2.8,<3
-clickhouse-driver>=0.2.9,<0.3
+clickhouse-connect>=0.8,<2
 python-dotenv>=1,<2
 gunicorn>=25.0.2
 uvicorn>=0.30,<1

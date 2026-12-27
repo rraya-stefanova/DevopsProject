@@ -1,3 +1,4 @@
 .env
 venv
 k8s/secrets.yaml
+**/__pycache__/
