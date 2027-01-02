@@ -1,7 +1,8 @@
 from src.database.clickhouse_connection import ClickhouseClient
 from src.misc.misc import get_logger
 
-logger = get_logger(__name__)
+logger = get_logger()
+
 
 def main():
     db = None
@@ -16,6 +17,7 @@ def main():
     finally:
         if db is not None:
             db.close()
+
 
 if __name__ == "__main__":
     main()

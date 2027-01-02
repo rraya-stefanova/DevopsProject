@@ -1,4 +1,41 @@
+# Environment variables
 .env
-venv
+.env.*
+!.env.example
+
+# Virtual environments
+venv/
+.venv/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# Testing
+.pytest_cache/
+.coverage
+coverage.xml
+htmlcov/
+
+# Security reports
+bandit-report.json
+trivy-report.json
+gitleaks-report.json
+
+# Ruff
+.ruff_cache/
+
+# Kubernetes credentials
+secrets.yaml
+secrets.yml
 k8s/secrets.yaml
-**/__pycache__/
+kubeconfig
+.kube/
+
+# IDE
+.idea/
+.vscode/
+
+# Operating system
+.DS_Store

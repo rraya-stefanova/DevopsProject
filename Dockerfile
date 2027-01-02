@@ -7,7 +7,7 @@ COPY requirements.txt .
 
 RUN pip install --no-cache-dir -r requirements.txt
 COPY src/ src/
-COPY k8s/manage_setup.py app.py ./
+COPY manage_setup.py app.py ./
 
 USER 10001
 EXPOSE 5000

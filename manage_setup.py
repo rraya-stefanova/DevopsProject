@@ -3,6 +3,7 @@ from src.misc.misc import get_logger
 
 logger = get_logger()
 
+
 def main():
     db = None
     try:
@@ -16,5 +17,7 @@ def main():
     finally:
         if db is not None:
             db.close()
+
+
 if __name__ == "__main__":
     main()

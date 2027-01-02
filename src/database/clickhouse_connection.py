@@ -1,6 +1,5 @@
 import os
-
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from uuid import uuid4
 
 import clickhouse_connect
@@ -12,7 +11,6 @@ dotenv.load_dotenv()
 
 
 class ClickhouseClient:
-
     def __init__(self, client=None, queries=None):
 
         self.client = client or clickhouse_connect.get_client(
@@ -22,13 +20,10 @@ class ClickhouseClient:
             password=os.getenv("CLICKHOUSE_PASSWORD"),
             autogenerate_session_id=False,
             connect_timeout=3,
-            send_receive_timeout=5
+            send_receive_timeout=5,
         )
 
-        self.db_name = os.getenv(
-            "CLICKHOUSE_DATABASE",
-            "tournament"
-        )
+        self.db_name = os.getenv("CLICKHOUSE_DATABASE", "tournament")
 
         self.queries = queries or ClickhouseQueries(self.db_name)
 
@@ -68,10 +63,7 @@ class ClickhouseClient:
     def user_exists(self, user_id):
         query = self.queries.user_exists()
 
-        result = self.client.query(
-            query,
-            parameters={"user_id": user_id}
-        )
+        result = self.client.query(query, parameters={"user_id": user_id})
 
         return bool(result.result_rows)
 
@@ -79,39 +71,55 @@ class ClickhouseClient:
         query = self.queries.get_users()
         result = self.client.query(query)
 
-        return [dict(user_id=u,username=n,credit=c,last_activity=t) for u, n, c, t in result.result_rows]
+        return [
+            {"user_id": u, "username": n, "credit": c, "last_activity": t}
+            for u, n, c, t in result.result_rows
+        ]
 
     def insert_user(self, username, credit):
         user_id = str(uuid4())
-        now = datetime.now(timezone.utc).replace(microsecond=0)
+        now = datetime.now(UTC).replace(microsecond=0)
 
         query = self.queries.insert_user()
 
-        self.client.insert(table=query["table"],
-                           data=[[user_id, username, credit, now]],
-                           column_names=query["column_names"],
-                           column_type_names=query["column_type_names"])
+        self.client.insert(
+            table=query["table"],
+            data=[[user_id, username, credit, now]],
+            column_names=query["column_names"],
+            column_type_names=query["column_type_names"],
+        )
 
-        return dict(user_id=user_id,username=username,credit=credit,last_activity=now)
+        return {
+            "user_id": user_id,
+            "username": username,
+            "credit": credit,
+            "last_activity": now,
+        }
 
     def get_events(self, limit, winner_id=None, event_type=None):
 
-        params = {"winner": winner_id or "",
-                  "event_type": event_type or "",
-                  "limit": limit
-                  }
+        params = {
+            "winner": winner_id or "",
+            "event_type": event_type or "",
+            "limit": limit,
+        }
 
         query = self.queries.get_events()
         result = self.client.query(query, parameters=params)
 
-        return [dict(event_id=e,timestamp=t,winner_id=w,type=k) for e, t, w, k in result.result_rows]
+        return [
+            {"event_id": e, "timestamp": t, "winner_id": w, "type": k}
+            for e, t, w, k in result.result_rows
+        ]
 
     def insert_events(self, events):
         if not events:
             return [], []
         ids = {winner for winner, event_type in events}
 
-        result = self.client.query(self.queries.existing_users(), parameters={"ids": tuple(sorted(ids))})
+        result = self.client.query(
+            self.queries.existing_users(), parameters={"ids": tuple(sorted(ids))}
+        )
 
         existing = {row[0] for row in result.result_rows}
 
@@ -120,17 +128,22 @@ class ClickhouseClient:
         if missing:
             return [], missing
 
-        now = datetime.now(timezone.utc).replace(microsecond=0)
+        now = datetime.now(UTC).replace(microsecond=0)
 
         rows = [(str(uuid4()), now, winner, kind) for winner, kind in events]
 
         query = self.queries.insert_event()
-        self.client.insert(table=query["table"],
-                           data=rows,
-                           column_names=query["column_names"],
-                           column_type_names=query["column_type_names"])
+        self.client.insert(
+            table=query["table"],
+            data=rows,
+            column_names=query["column_names"],
+            column_type_names=query["column_type_names"],
+        )
 
-        return [dict(event_id=e, timestamp=t, winner_id=w, type=k) for e, t, w, k in rows], []
+        return [
+            {"event_id": e, "timestamp": t, "winner_id": w, "type": k}
+            for e, t, w, k in rows
+        ], []
 
     def stats(self):
         query = self.queries.stats()
@@ -138,29 +151,30 @@ class ClickhouseClient:
 
         users, events, winners, types = result.result_rows[0]
 
-        return dict(total_users=users, total_events=events, unique_winners=winners, event_types=types)
+        return {
+            "total_users": users,
+            "total_events": events,
+            "unique_winners": winners,
+            "event_types": types,
+        }
 
     def daily(self, days):
         query = self.queries.get_daily()
 
         result = self.client.query(query, parameters={"days": days})
 
-        return [dict(day=d,events=n,unique_winners=w) for d, n, w in result.result_rows]
+        return [
+            {"day": d, "events": n, "unique_winners": w}
+            for d, n, w in result.result_rows
+        ]
 
     def leaderboard(self, limit):
         query = self.queries.get_lead()
 
-        result = self.client.query(
-            query,
-            parameters={"count": limit}
-        )
+        result = self.client.query(query, parameters={"count": limit})
 
         return [
-            dict(
-                user_id=u,
-                username=name,
-                wins=n
-            )
+            {"user_id": u, "username": name, "wins": n}
             for u, name, n in result.result_rows
         ]
 
@@ -171,17 +185,10 @@ class ClickhouseClient:
     def statistics(self, days):
         query = self.queries.statistics()
 
-        result = self.client.query(
-            query,
-            parameters={"days": days}
-        )
+        result = self.client.query(query, parameters={"days": days})
 
         return [
-            dict(
-                day=d,
-                events=n,
-                unique_winners=w
-            )
+            {"day": d, "events": n, "unique_winners": w}
             for d, n, w in result.result_rows
         ]
 
