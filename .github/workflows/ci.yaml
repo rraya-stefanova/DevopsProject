@@ -1,0 +1,148 @@
+name: Tournament CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tournament-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  TRIVY_IMAGE: aquasec/trivy:0.77.0
+
+jobs:
+  quality:
+    name: Python quality and security
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - run: python -m pip install -r requirements-security.txt
+      - name: Ruff lint
+        run: ruff check --target-version py312 src tests app.py manage_setup.py
+      - name: Ruff formatting
+        run: ruff format --check --target-version py312 src tests app.py manage_setup.py
+      # Keep low-confidence SQL warnings visible. Block medium or higher confidence.
+      - name: Bandit report (all confidence levels)
+        run: bandit -r src app.py manage_setup.py --exit-zero
+      - name: Bandit enforcement
+        run: bandit -r src app.py manage_setup.py --confidence-level medium
+      - name: Audit runtime dependencies
+        run: pip-audit --strict -r requirements.txt
+
+  scans:
+    name: Secrets and configuration
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Gitleaks history scan
+        run: |
+          docker run --rm -v "$PWD:/repo:ro" -w /repo \
+            -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/repo \
+            ghcr.io/gitleaks/gitleaks:v8.30.1 git --redact --log-opts="--all" .
+      - name: Trivy Dockerfile and Kubernetes configuration
+        run: |
+          docker run --rm -v "$PWD:/repo:ro" "$TRIVY_IMAGE" config \
+            --severity HIGH,CRITICAL --exit-code 1 /repo
+
+  tests:
+    name: Unit and ClickHouse integration
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - name: Install test dependencies including the embedded SQL engine
+        run: |
+          python -m pip install -r requirements-test.txt chdb
+          python -c "import chdb.session"
+      - name: Run unit, embedded SQL and real ClickHouse tests
+        env:
+          TEST_CLICKHOUSE_DOCKER: "1"
+        run: |
+          python -m pytest -ra tests/unit tests/integration \
+            --cov=src --cov-report=term-missing
+
+  image:
+    name: Docker image and smoke tests
+    needs: [quality, scans, tests]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      IMAGE: tournament-api:ci-${{ github.sha }}
+      TOURNAMENT_TEST_URL: http://127.0.0.1:5000
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - run: python -m pip install -r requirements-test.txt
+      - name: Build application
+        run: docker build --pull -t "$IMAGE" .
+      - name: Trivy image vulnerabilities
+        run: |
+          docker save -o "$RUNNER_TEMP/api.tar" "$IMAGE"
+          docker run --rm -v "$RUNNER_TEMP/api.tar:/api.tar:ro" "$TRIVY_IMAGE" \
+            image --input /api.tar --scanners vuln --severity HIGH,CRITICAL --exit-code 1
+      - name: Create temporary database, seed it, aggregate and start the API
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CLICKHOUSE_PASSWORD="$(openssl rand -hex 24)"
+          echo "::add-mask::$CLICKHOUSE_PASSWORD"
+          docker network create tournament-ci
+          db=(--network tournament-ci -e CLICKHOUSE_USER=ci_user -e CLICKHOUSE_PASSWORD)
+          docker run -d --name ci-db "${db[@]}" clickhouse/clickhouse-server:25.12
+          for attempt in {1..60}; do
+            if docker exec ci-db clickhouse-client --host ci-db --user ci_user --query 'SELECT 1' >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          docker exec ci-db clickhouse-client --host ci-db --user ci_user --query 'SELECT 1'
+          app=("${db[@]}" -e CLICKHOUSE_HOST=ci-db -e CLICKHOUSE_PORT=8123 -e CLICKHOUSE_DATABASE=tournament)
+          docker run --rm "${app[@]}" "$IMAGE" python manage_setup.py
+          docker exec -i ci-db clickhouse-client --host ci-db --user ci_user --multiquery < src/database/seed.sql
+          docker run --rm "${app[@]}" "$IMAGE" python -m src.data_aggregation.aggregations
+          docker run -d --name ci-api "${app[@]}" -p 127.0.0.1:5000:5000 "$IMAGE"
+          curl -fsS --retry 20 --retry-delay 2 --retry-all-errors --max-time 5 "$TOURNAMENT_TEST_URL/api/ready"
+      - name: Run all seven HTTP smoke tests
+        run: python -m pytest -ra tests/smoke
+      - name: Show container logs on failure
+        if: failure()
+        run: |
+          docker logs --tail 60 ci-api || true
+          docker logs --tail 60 ci-db || true
+      - name: Remove temporary containers and data
+        if: always()
+        run: |
+          docker rm -fv ci-api ci-db || true
+          docker network rm tournament-ci || true
